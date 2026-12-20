@@ -31,7 +31,7 @@ the vision subagent for you, so there are **no separate agent or skill files** t
 
 - 🖼️ **Pasted-image routing** — `data:` URLs, `file://` paths, absolute paths, and OpenCode V2 media parts (both the flat and the newer nested `media.source` shapes) all supported.
 - 📸 **Multiple images** — handles several pasted images in a single message, routing each one to the vision subagent.
-- 🔎 **History-safe** — also strips images embedded in tool results (e.g. the `read` tool), so they aren't replayed to a text-only model on later steps.
+- 🔎 **History-safe** — also strips images embedded in tool results (e.g. the `read` tool), so they aren't replayed to a text-only model on later steps, including during compaction.
 - 💸 **Cheap vision model** — point it at any image-capable model (`provider/model`).
 - 🧠 **Multimodal-aware** — if your main model already sees images, routing is skipped automatically. Set `force` to always route (e.g. to a cheaper vision model).
 - 🧩 **Self-contained** — injects the vision subagent and system instruction at load time.
@@ -51,15 +51,17 @@ opencode version supports:
 3. **Image rewrite** — strip the image from the user message and replace it with a text
    pointer containing the resolved path, so a text-only model never sees the bytes:
    - V1: `chat.message` (primary) + `experimental.chat.messages.transform` (backup).
-   - V2: a `session.hook("context")` registered in `setup()`, which rewrites `media`/`file`
-     parts in the assembled messages immediately before each agent model request and
-     covers both fresh attachments and history.
+   - V2: `session.hook("context")` and `session.hook("compaction")` registered in
+     `setup()`, which rewrite `media`/`file` parts in the assembled messages
+     immediately before each agent-loop or compaction model request and cover
+     both fresh attachments and history. OpenCode runs compaction on its own
+     hook, so rewriting there keeps base64 images out of compaction requests too.
    - Images embedded in **tool results** (e.g. a `read` of an image file) are stripped the
      same way, so they are not replayed to a text-only model on later steps.
 
 > ⚠️ V1 relies on opencode's **experimental** `experimental.chat.messages.transform` hook,
-> which may change in future opencode versions. In V2 the equivalent is the stable
-> `context` session hook.
+> which may change in future opencode versions. In V2 the equivalents are the stable
+> `context` and `compaction` session hooks.
 
 ## 📦 Installation
 

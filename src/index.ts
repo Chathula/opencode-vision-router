@@ -179,12 +179,18 @@ const v2Plugin = Plugin.define({
       });
     }
 
-    // Rewrite image media parts on user messages immediately before each
-    // agent-loop model request. This covers both fresh attachments and image
-    // parts already in history (the equivalent of V1's chat.message +
+    // Rewrite image parts immediately before each model request, on both the
+    // agent-loop `context` hook and the separate `compaction` hook that
+    // OpenCode runs compaction on. This covers fresh attachments, image parts
+    // already in history, and compaction requests, so a text-only model never
+    // sees base64 images (the equivalent of V1's chat.message +
     // experimental.chat.messages.transform). Capability comes from the model
     // registry, so no learning hooks are needed.
-    await ctx.session.hook("context", async (event) => {
+    const transformEvent = async (event: {
+      agent: string;
+      model: { providerID: string; id: string };
+      messages: unknown;
+    }) => {
       if (!hasModel) return;
       if (event.agent === agentName) return; // never rewrite the subagent
       const isMultimodal = await isImageCapable(
@@ -197,7 +203,10 @@ const v2Plugin = Plugin.define({
         agentName,
         tmpDir,
       );
-    });
+    };
+
+    await ctx.session.hook("context", transformEvent);
+    await ctx.session.hook("compaction", transformEvent);
   },
 });
 
