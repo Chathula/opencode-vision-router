@@ -575,16 +575,21 @@ describe("plugin V2 routing per model capability", () => {
       },
     };
     await (plugin as any).setup(ctx);
-    return hooks.context!;
+    return hooks;
   };
 
-  const turn = async (context: any, modelID: string, agent = "main") => {
+  const turn = async (
+    hooks: any,
+    modelID: string,
+    agent = "main",
+    hookName: "context" | "compaction" = "context",
+  ) => {
     const event: any = {
       agent,
       model: { providerID: "p", id: modelID },
       messages: [{ role: "user", content: imgContent() }],
     };
-    await context(event);
+    await hooks[hookName](event);
     return event;
   };
 
@@ -644,6 +649,187 @@ describe("plugin V2 routing per model capability", () => {
   it("should not rewrite the subagent's own messages", async () => {
     const event = await turn(await loadV2({ model: "p/v" }), "text", "vision");
     expect(hasMedia(event)).toBe(true);
+  });
+
+  it("should register both context and compaction session hooks", async () => {
+    const hooks = await loadV2({ model: "p/v" });
+    expect(typeof hooks.context).toBe("function");
+    expect(typeof hooks.compaction).toBe("function");
+  });
+
+  const readImageMessage = (i: number) => ({
+    role: "tool",
+    content: [
+      {
+        type: "tool-result",
+        id: `t${i}`,
+        name: "read",
+        result: {
+          type: "content",
+          value: [
+            { type: "text", text: "Image read successfully" },
+            {
+              type: "file",
+              mime: "image/png",
+              name: `/tmp/read-image-${i}.png`,
+              uri: `data:image/png;base64,${Buffer.from(`image-${i}`).toString("base64")}`,
+            },
+          ],
+        },
+      },
+    ],
+  });
+
+  it("should replace image parts in read tool results on compaction", async () => {
+    const hooks = await loadV2({ model: "p/v" });
+    const original = [
+      { role: "user", content: [{ type: "text", text: "read these images" }] },
+      readImageMessage(1),
+      readImageMessage(2),
+      readImageMessage(3),
+    ];
+    const event: any = {
+      agent: "main",
+      model: { providerID: "p", id: "text" },
+      messages: original,
+    };
+    await hooks.compaction(event);
+
+    expect(event.messages).not.toBe(original);
+    let pointers = 0;
+    let files = 0;
+    for (const msg of event.messages) {
+      if (msg.role !== "tool") continue;
+      for (const item of msg.content[0].result.value) {
+        if (item.type === "file") files++;
+        if (
+          item.type === "text" &&
+          item.text.includes("[The user attached an image") &&
+          item.text.includes('"vision" subagent')
+        ) {
+          pointers++;
+        }
+      }
+    }
+    expect(files).toBe(0);
+    expect(pointers).toBe(3);
+  });
+
+  it("should leave a text-only transcript unchanged on compaction", async () => {
+    const hooks = await loadV2({ model: "p/v" });
+    const messages = [
+      { role: "user", content: [{ type: "text", text: "hello" }] },
+      { role: "assistant", content: [{ type: "text", text: "hi" }] },
+      {
+        role: "tool",
+        content: [
+          {
+            type: "tool-result",
+            id: "t1",
+            name: "shell",
+            result: { type: "text", value: "ok" },
+          },
+        ],
+      },
+    ];
+    const event: any = {
+      agent: "main",
+      model: { providerID: "p", id: "text" },
+      messages,
+    };
+    await hooks.compaction(event);
+    expect(event.messages).toEqual(JSON.parse(JSON.stringify(messages)));
+    expect(JSON.stringify(event.messages)).not.toContain(
+      "[The user attached an image",
+    );
+  });
+
+  it("should not rewrite the vision subagent's messages on compaction", async () => {
+    const hooks = await loadV2({ model: "p/v" });
+    const messages = [readImageMessage(1)];
+    const event: any = {
+      agent: "vision",
+      model: { providerID: "p", id: "text" },
+      messages,
+    };
+    await hooks.compaction(event);
+    expect(event.messages).toBe(messages);
+    expect(
+      event.messages[0].content[0].result.value.some(
+        (p: any) => p.type === "file",
+      ),
+    ).toBe(true);
+  });
+
+  it("should skip compaction routing on a multimodal main model unless force is set", async () => {
+    const eventFor = () => ({
+      agent: "main",
+      model: { providerID: "p", id: "multi" },
+      messages: [readImageMessage(1)],
+    });
+
+    const skipped: any = eventFor();
+    await (await loadV2({ model: "p/v" })).compaction(skipped);
+    expect(
+      skipped.messages[0].content[0].result.value.some(
+        (p: any) => p.type === "file",
+      ),
+    ).toBe(true);
+
+    const forced: any = eventFor();
+    await (await loadV2({ model: "p/v", force: true })).compaction(forced);
+    expect(
+      forced.messages[0].content[0].result.value.some(
+        (p: any) => p.type === "file",
+      ),
+    ).toBe(false);
+    expect(
+      forced.messages[0].content[0].result.value.some(
+        (p: any) =>
+          p.type === "text" && p.text.includes("[The user attached an image"),
+      ),
+    ).toBe(true);
+  });
+
+  it("should leave non-image tool results unchanged on compaction", async () => {
+    const hooks = await loadV2({ model: "p/v" });
+    const messages = [
+      {
+        role: "tool",
+        content: [
+          {
+            type: "tool-result",
+            id: "t1",
+            name: "read",
+            result: {
+              type: "content",
+              value: [
+                { type: "text", text: "notes" },
+                { type: "file", uri: "/tmp/notes.txt" },
+              ],
+            },
+          },
+        ],
+      },
+      {
+        role: "tool",
+        content: [
+          {
+            type: "tool-result",
+            id: "t2",
+            name: "shell",
+            result: { type: "text", value: "ok" },
+          },
+        ],
+      },
+    ];
+    const event: any = {
+      agent: "main",
+      model: { providerID: "p", id: "text" },
+      messages,
+    };
+    await hooks.compaction(event);
+    expect(event.messages).toEqual(JSON.parse(JSON.stringify(messages)));
   });
 });
 
